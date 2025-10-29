@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Smart Metadata Explorer – UI</title>
+  <!-- Tailwind (CDN for simplicity) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Marked for Markdown rendering -->
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <!-- Collapsible JSON viewer (CSS up front; JS lazy-loaded too) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/json-formatter-js@2.3.4/dist/json-formatter.min.css">
+  <style>
+    /* Basic prose style for answers */
+    .prose p { margin: 0.5rem 0; }
+    .prose code { background: #f1f5f9; padding: 2px 6px; border-radius: 6px; }
+    .prose pre { background: #0f172a; color: #e2e8f0; padding: 1rem; border-radius: 12px; overflow:auto; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <div class="max-w-4xl mx-auto p-4 sm:p-6">
+    <header class="mb-6">
+      <h1 class="text-2xl sm:text-3xl font-bold">Smart Metadata Explorer</h1>
+      <p class="text-slate-600">Ask questions about your org’s metadata & usage.</p>
+    </header>
+
+    <!-- Query Composer -->
+    <section class="bg-white rounded-2xl shadow p-4 sm:p-6 mb-6">
+      <div class="flex items-center gap-3 mb-3">
+        <span class="text-sm px-2 py-1 rounded-full bg-indigo-50 text-indigo-700">/api/ask</span>
+        <button id="settingsBtn" class="text-sm text-slate-500 hover:text-slate-700">Settings</button>
+      </div>
+      <div class="grid gap-3">
+        <textarea id="queryInput" rows="3" class="w-full rounded-xl border border-slate-200 p-3 focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="e.g., Where is Account.Industry used?"></textarea>
+        <div class="flex items-center gap-3">
+          <button id="askBtn" class="px-4 py-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50">Ask</button>
+          <button id="clearBtn" class="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200">Clear</button>
+          <label class="ml-auto flex items-center gap-2 text-sm text-slate-600">
+            <input id="usePost" type="checkbox" class="accent-indigo-600" /> Use POST
+          </label>
+        </div>
+      </div>
+      <p id="endpointNote" class="mt-2 text-xs text-slate-500">Endpoint: <span class="font-mono" id="endpointUrl">http://localhost:8000/api/ask</span></p>
+    </section>
+
+    <!-- Results / Conversation -->
+    <section class="grid gap-4" id="results"></section>
+
+    <!-- Settings Modal -->
+    <dialog id="settingsDialog" class="rounded-2xl p-0 w-full max-w-md">
+      <form method="dialog" class="bg-white rounded-2xl shadow-lg overflow-hidden">
+        <div class="p-4 border-b border-slate-200">
+          <h2 class="text-lg font-semibold">Settings</h2>
+        </div>
+        <div class="p-4 grid gap-3">
+          <label class="text-sm">
+            <span class="block mb-1 text-slate-600">Base URL</span>
+            <input id="baseUrl" type="text" class="w-full rounded-lg border border-slate-200 p-2" value="http://localhost:8000" />
+          </label>
+          <label class="text-sm">
+            <span class="block mb-1 text-slate-600">Ask path</span>
+            <input id="askPath" type="text" class="w-full rounded-lg border border-slate-200 p-2" value="/api/ask" />
+          </label>
+        </div>
+        <div class="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+          <button class="px-4 py-2 rounded-xl bg-slate-100">Close</button>
+          <button id="saveSettings" type="button" class="px-4 py-2 rounded-xl bg-indigo-600 text-white">Save</button>
+        </div>
+      </form>
+    </dialog>
+  </div>
+
+  <template id="resultItemTmpl">
+    <article class="bg-white rounded-2xl shadow p-4 sm:p-6">
+      <div class="flex items-center gap-2 mb-2">
+        <span class="text-xs px-2 py-1 rounded-full bg-slate-100 text-slate-700">Query</span>
+        <time class="text-xs text-slate-500" data-el="ts"></time>
+        <button data-el="copyBtn" class="ml-auto text-xs px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200">Copy Answer</button>
+      </div>
+      <p class="font-medium" data-el="q"></p>
+      <div class="mt-3" data-el="status"></div>
+      <div class="mt-3 prose" data-el="answer"></div>
+      <details class="mt-3 group">
+        <summary class="cursor-pointer text-sm text-slate-600 group-open:text-slate-900">Raw response</summary>
+        <div class="mt-2 text-xs" data-el="raw"></div>
+      </details>
+    </article>
+  </template>
+
+  <script>
+    /* ========== DOM Shortcuts ========== */
+    const qs = (sel, el = document) => el.querySelector(sel);
+    const qsa = (sel, el = document) => Array.from(el.querySelectorAll(sel));
+
+    /* ========== State & Elements ========== */
+    const state = {
+      baseUrl: localStorage.getItem('sme.baseUrl') || 'http://localhost:8000',
+      askPath: localStorage.getItem('sme.askPath') || '/api/ask',
+      usingPost: false
+    };
+
+    const els = {
+      queryInput: qs('#queryInput'),
+      askBtn: qs('#askBtn'),
+      clearBtn: qs('#clearBtn'),
+      results: qs('#results'),
+      usePost: qs('#usePost'),
+      endpointUrl: qs('#endpointUrl'),
+      settingsBtn: qs('#settingsBtn'),
+      settingsDialog: qs('#settingsDialog'),
+      baseUrl: qs('#baseUrl'),
+      askPath: qs('#askPath'),
+      saveSettings: qs('#saveSettings'),
+      tmpl: qs('#resultItemTmpl')
+    };
+
+    /* ========== Helpers ========== */
+    function escapeHtml(str) {
+      return String(str)
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;');
+    }
+
+    function formatCell(v) {
+      if (v == null) return '';
+      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return String(v);
+      return JSON.stringify(v);
+    }
+
+    function extractAnswer(d) {
+      if (typeof d === 'string') return d;
+      if (!d || typeof d !== 'object') return null;
+      const candidates = [
+        d.answer, d.result, d.output, d.response, d.content, d.message, d.text,
+        d.data?.answer, d.data?.result, d.data?.content,
+        d.choices?.[0]?.message?.content, d.choices?.[0]?.text
+      ];
+      return candidates.find(v => typeof v === 'string' && v.trim());
+    }
+
+    function deepFindFirstString(value, depth = 0, maxDepth = 3, excludeKeys = new Set(['query','q','prompt','question','input'])) {
+      if (typeof value === 'string' && value.trim()) return value;
+      if (!value || depth >= maxDepth) return null;
+      if (Array.isArray(value)) {
+        for (const v of value) {
+          const found = deepFindFirstString(v, depth + 1, maxDepth, excludeKeys);
+          if (found) return found;
+        }
+        return null;
+      }
+      if (typeof value === 'object') {
+        for (const k of Object.keys(value)) {
+          if (excludeKeys.has(k)) continue;
+          const found = deepFindFirstString(value[k], depth + 1, maxDepth, excludeKeys);
+          if (found) return found;
+        }
+      }
+      return null;
+    }
+
+    function renderArray(arr) {
+      if (arr.every(x => typeof x === 'string')) {
+        return `<ul class="list-disc pl-6">${arr.map(x => `<li>${escapeHtml(x)}</li>`).join('')}</ul>`;
+      }
+      if (arr.every(x => Array.isArray(x) && typeof x[0] === 'string' && (typeof x[1] === 'number' || typeof x[1] === 'string'))) {
+        return renderHits(arr); // array of [snippet, score]
+      }
+      if (arr.every(x => x && typeof x === 'object' && !Array.isArray(x))) {
+        const cols = Array.from(arr.slice(0, 50).reduce((set, row) => {
+          Object.keys(row).forEach(k => set.add(k));
+          return set;
+        }, new Set()));
+        const header = `<tr>${cols.map(c => `<th class="text-left py-1 px-2 border-b">${escapeHtml(String(c))}</th>`).join('')}</tr>`;
+        const body = arr.slice(0, 50).map(row => `<tr>${
+          cols.map(c => `<td class="py-1 px-2 align-top border-b"><pre class="whitespace-pre-wrap">${escapeHtml(formatCell(row[c]))}</pre></td>`).join('')
+        }</tr>`).join('');
+        return `<div class="overflow-auto"><table class="text-sm">${header}${body}</table></div>`;
+      }
+      // Fallback pretty JSON
+      return `<pre>${escapeHtml(JSON.stringify(arr, null, 2))}</pre>`;
+    }
+
+    function renderHits(hits) {
+      // hits like: [ [text, score], [text, score], ... ]
+      const seen = new Set();
+      const deduped = [];
+      for (const h of hits) {
+        const text = Array.isArray(h) ? String(h[0] ?? '') : String(h?.text ?? h?.snippet ?? '');
+        const score = Array.isArray(h) ? Number(h[1] ?? 0) : Number(h?.score ?? 0);
+        if (!text.trim()) continue;
+        if (seen.has(text)) continue;
+        seen.add(text);
+        deduped.push({ text, score });
+      }
+      if (deduped.length === 0) return '<em>No hits.</em>';
+      const items = deduped.slice(0, 50).map((h, idx) => {
+        const pct = Number.isFinite(h.score) ? Math.round(h.score * 1000) / 10 : null;
+        const badge = pct !== null ? `<span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">score: ${pct}%</span>` : '';
+        return `
+          <article class="mb-3 p-3 rounded-xl border border-slate-200 bg-slate-50">
+            <div class="flex items-center gap-2 mb-2">
+              <span class="text-xs px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">#${idx+1}</span>
+              ${badge}
+            </div>
+            <pre class="text-sm whitespace-pre-wrap">${escapeHtml(h.text)}</pre>
+          </article>`;
+      }).join('');
+      return `<div>${items}</div>`;
+    }
+
+    // Lazy-load JSON formatter JS if needed
+    async function ensureJSONFormatter() {
+      if (window.JSONFormatter) return;
+      await new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = 'https://cdn.jsdelivr.net/npm/json-formatter-js@2.3.4/dist/json-formatter.min.js';
+        s.onload = resolve;
+        s.onerror = () => reject(new Error('Failed to load JSONFormatter'));
+        document.head.appendChild(s);
+      });
+    }
+
+    function updateEndpointNote() {
+      els.endpointUrl.textContent = `${state.baseUrl}${state.askPath}`;
+    }
+
+    function createResultCard(query) {
+      const node = els.tmpl.content.cloneNode(true);
+      const card = node.querySelector('article');
+      card.querySelector('[data-el="q"]').textContent = query;
+      card.querySelector('[data-el="ts"]').textContent = new Date().toLocaleString();
+      return card;
+    }
+
+    /* ========== Fetch & Render ========== */
+    async function fetchAnswer(query) {
+      const card = createResultCard(query);
+      const statusEl = card.querySelector('[data-el="status"]');
+      const answerEl = card.querySelector('[data-el="answer"]');
+      const rawEl = card.querySelector('[data-el="raw"]');
+      const copyBtn = card.querySelector('[data-el="copyBtn"]');
+
+      els.results.prepend(card);
+
+      const url = new URL(`${state.baseUrl}${state.askPath}`);
+      let resp; let text = ''; let data = null; let isJson = false;
+
+      // UI: disable ask while fetching
+      els.askBtn.disabled = true;
+      const ac = new AbortController();
+      const timeout = setTimeout(() => ac.abort(), 30000);
+
+      try {
+        statusEl.innerHTML = '<span class="text-sm text-slate-500">Fetching…</span>';
+        if (state.usingPost) {
+          resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ q: query }),
+            mode: 'cors',
+            signal: ac.signal
+          });
+        } else {
+          url.searchParams.set('q', query);
+          resp = await fetch(url, { mode: 'cors', signal: ac.signal });
+        }
+
+        text = await resp.text();
+
+        try { data = JSON.parse(text); isJson = true; } catch { data = text; }
+
+        // Raw response
+        if (isJson && data && typeof data === 'object') {
+          try {
+            await ensureJSONFormatter();
+            const formatter = new window.JSONFormatter(data, 1);
+            rawEl.innerHTML = '';
+            rawEl.appendChild(formatter.render());
+          } catch {
+            rawEl.innerHTML = `<pre>${escapeHtml(JSON.stringify(data, null, 2))}</pre>`;
+          }
+        } else {
+          rawEl.innerHTML = `<pre>${escapeHtml(String(text))}</pre>`;
+        }
+
+        // Render answer
+        const picked = extractAnswer(data);
+        if (typeof picked === 'string') {
+          const lowered = picked.trim().toLowerCase();
+          const isEcho = isJson && typeof data === 'object' && (lowered === String(data.query || '').toLowerCase());
+          if (!isEcho) answerEl.innerHTML = marked.parse(picked);
+        }
+        if (!answerEl.innerHTML) {
+          if (Array.isArray(data?.hits)) answerEl.innerHTML = renderHits(data.hits);
+          else if (Array.isArray(data?.results)) answerEl.innerHTML = renderArray(data.results);
+          else if (Array.isArray(data?.items)) answerEl.innerHTML = renderArray(data.items);
+          else if (Array.isArray(data)) answerEl.innerHTML = renderArray(data);
+          else if (typeof data === 'string' && data) answerEl.innerHTML = marked.parse(data);
+          else {
+            const fallback = deepFindFirstString(data);
+            answerEl.innerHTML = fallback ? marked.parse(fallback) : '<em>No direct answer text found. See Raw response below.</em>';
+          }
+        }
+
+        statusEl.innerHTML = resp && resp.ok
+          ? '<span class="text-xs px-2 py-1 rounded-full bg-emerald-50 text-emerald-700">Success</span>'
+          : `<span class="text-xs px-2 py-1 rounded-full bg-rose-50 text-rose-700">HTTP ${resp?.status || 'Error'}</span>`;
+
+        copyBtn.addEventListener('click', async () => {
+          const plain = answerEl.textContent || '';
+          try { await navigator.clipboard.writeText(plain); copyBtn.textContent = 'Copied!'; }
+          catch { copyBtn.textContent = 'Copy failed'; }
+          setTimeout(() => (copyBtn.textContent = 'Copy Answer'), 1500);
+        });
+      } catch (err) {
+        const msg = (err?.name === 'AbortError') ? 'Request timed out (30s).' : String(err);
+        statusEl.innerHTML = '<span class="text-xs px-2 py-1 rounded-full bg-rose-50 text-rose-700">Error</span>';
+        answerEl.innerHTML = `<div class="text-sm text-rose-700 bg-rose-50 border border-rose-200 rounded-lg p-3">${escapeHtml(msg)}<br><span class="text-xs text-rose-600">Tip: Check CORS, endpoint URL, server logs, and whether GET vs POST matches your API.</span></div>`;
+        rawEl.innerHTML = `<pre>${escapeHtml(String(msg))}</pre>`;
+        console.error('Fetch failed:', err);
+      } finally {
+        clearTimeout(timeout);
+        els.askBtn.disabled = false;
+      }
+    }
+
+    /* ========== Event Handlers ========== */
+    els.askBtn.addEventListener('click', () => {
+      const q = els.queryInput.value.trim();
+      if (!q) return;
+      fetchAnswer(q);
+      els.queryInput.value = '';
+      els.queryInput.focus();
+    });
+
+    els.queryInput.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+        els.askBtn.click();
+      }
+    });
+
+    els.clearBtn.addEventListener('click', () => {
+      els.results.innerHTML = '';
+    });
+
+    els.usePost.addEventListener('change', (e) => {
+      state.usingPost = !!e.target.checked;
+    });
+
+    // Settings
+    els.settingsBtn.addEventListener('click', () => {
+      els.baseUrl.value = state.baseUrl;
+      els.askPath.value = state.askPath;
+      els.settingsDialog.showModal();
+    });
+
+    els.saveSettings.addEventListener('click', () => {
+      state.baseUrl = els.baseUrl.value.replace(/\/$/, '');
+      state.askPath = els.askPath.value.startsWith('/') ? els.askPath.value : `/${els.askPath.value}`;
+      localStorage.setItem('sme.baseUrl', state.baseUrl);
+      localStorage.setItem('sme.askPath', state.askPath);
+      updateEndpointNote();
+      els.settingsDialog.close();
+    });
+
+    updateEndpointNote();
+  </script>
+</body>
+</html>
